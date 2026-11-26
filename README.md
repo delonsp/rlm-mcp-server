@@ -201,7 +201,8 @@ claude --mcp-restart
 | `rlm_load_s3` | Carrega arquivo do Minio/S3 (text, json, csv, lines, **pdf**, **pdf_ocr**) |
 | `rlm_list_buckets` | Lista buckets do Minio |
 | `rlm_list_s3` | Lista objetos em um bucket |
-| `rlm_upload_url` | Gera URL assinada para upload
+| `rlm_upload_url` | Servidor baixa arquivo de URL pública e envia ao bucket |
+| `rlm_upload_link` | Link temporário para enviar arquivo local via `curl`, sem credencial do Minio |
 
 ### Funções Disponíveis Dentro do Código (RLM)
 
@@ -311,8 +312,12 @@ Use `data_type="pdf"` ou `data_type="pdf_ocr"` em `rlm_load_file` ou `rlm_load_s
 **Exemplo com Minio (recomendado):**
 
 ```bash
-# Upload via mc CLI
-mc cp relatorio.pdf minio/docs/
+# Sem credencial do Minio na máquina: peça o link e rode o curl devolvido
+#   rlm_upload_link(key="pdfs/relatorio.pdf")
+curl -sS --fail -X PUT -H 'Content-Type: application/pdf' -T relatorio.pdf '<link>'
+
+# Ou, com credencial local configurada: mc CLI
+mc cp relatorio.pdf minio/claude-code/pdfs/
 ```
 
 ```

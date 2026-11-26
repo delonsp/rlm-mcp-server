@@ -514,6 +514,48 @@ Objeto: {result['key']}
 Tamanho: {result['size_human']}"""
 
 
+def format_upload_link(bucket: str, key: str, url: str, expires_minutes: int,
+                       verbosity: Optional[Verbosity] = None) -> str:
+    """Format rlm_upload_link response: link, comando curl e próximo passo.
+
+    O link e o comando aparecem em TODOS os níveis de verbosidade — sem eles a
+    resposta é inútil. Aspas simples no URL: ele contém `&`.
+    """
+    import mimetypes
+
+    v = verbosity or get_verbosity()
+    content_type, _ = mimetypes.guess_type(key)
+    header = f" -H 'Content-Type: {content_type}'" if content_type else ""
+    curl = f"curl -sS --fail -X PUT{header} -T '<ARQUIVO_LOCAL>' '{url}'"
+
+    if key.lower().endswith(".pdf"):
+        next_step = f'rlm_process_pdf(key="{key}")  ou  rlm_load_s3(key="{key}", name="<nome>", data_type="pdf")'
+    else:
+        next_step = f'rlm_load_s3(key="{key}", name="<nome>")'
+    if bucket != "claude-code":
+        next_step = next_step.replace(f'key="{key}"', f'key="{key}", bucket="{bucket}"')
+
+    if v == Verbosity.COMPACT:
+        return (
+            f"[upload-link:OK | {bucket}/{key} | expira em {expires_minutes} min]\n"
+            f"Rode no computador onde está o arquivo (troque <ARQUIVO_LOCAL> pelo caminho):\n"
+            f"{curl}\n"
+            f"Depois: {next_step}"
+        )
+
+    return f"""✅ Link de envio gerado
+Destino: {bucket}/{key}
+Validade: {expires_minutes} min (só escrita, só esta chave; não precisa de credencial)
+
+1. No computador onde está o arquivo, troque <ARQUIVO_LOCAL> pelo caminho e rode:
+{curl}
+
+   Sucesso = curl termina sem mensagem. Erro 403 = link expirou: gere outro.
+
+2. Depois carregue:
+{next_step}"""
+
+
 # =============================================================================
 # Save to S3 formatting
 # =============================================================================

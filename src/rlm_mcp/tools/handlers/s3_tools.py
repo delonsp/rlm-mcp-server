@@ -1,6 +1,7 @@
 """
 Handlers S3/Minio: rlm_load_s3, rlm_list_buckets, rlm_list_s3,
-rlm_upload_url, rlm_save_to_s3, rlm_batch_load_s3, rlm_batch_upload_s3.
+rlm_upload_url, rlm_upload_link, rlm_save_to_s3, rlm_batch_load_s3,
+rlm_batch_upload_s3.
 
 Corpos movidos verbatim do call_tool monolítico (http_server).
 RateLimitExceeded sobe até o call_tool, que re-levanta para o endpoint
@@ -259,6 +260,91 @@ def rlm_upload_url(arguments: dict, ctx: ToolContext) -> dict:
             ],
             "isError": True
         }
+
+
+UPLOAD_LINK_DEFAULT_MINUTES = 15
+UPLOAD_LINK_MAX_MINUTES = 60
+
+
+def _validate_upload_key(key) -> str | None:
+    """Retorna mensagem de erro se `key` não for um caminho seguro no bucket.
+
+    O link pré-assinado autoriza escrever exatamente nessa chave; recusar
+    `..`, barra inicial, barra invertida e caracteres de controle evita
+    chaves ambíguas que outras ferramentas (mc, rlm_list_s3) mostrariam
+    diferente do que foi pedido.
+    """
+    if not isinstance(key, str) or not key.strip():
+        return "key vazio"
+    if len(key) > 1024:
+        return "key longo demais (máx. 1024 caracteres)"
+    if key.startswith("/") or "\\" in key:
+        return "key deve ser relativo ao bucket (sem '/' inicial nem '\\')"
+    if any(ord(c) < 32 or ord(c) == 127 for c in key):
+        return "key contém caracteres de controle"
+    if any(part in ("", ".", "..") for part in key.split("/")):
+        return "key não pode ter segmentos vazios, '.' ou '..'"
+    return None
+
+
+def rlm_upload_link(arguments: dict, ctx: ToolContext) -> dict:
+    """Gera link temporário (PUT pré-assinado) para enviar arquivo LOCAL ao MinIO.
+
+    Resolve o caso "o arquivo está no computador do cliente": o cliente envia
+    com `curl -T` direto ao MinIO, sem receber credencial nenhuma. O link vale
+    só para essa chave, só para escrita e expira (padrão 15 min, máx. 60).
+    Por padrão recusa sobrescrever objeto existente (`overwrite=true` libera).
+    """
+    rate_id = ctx.client_id or "anonymous"
+    rate_result = ctx.upload_rate_limiter.check(rate_id)
+    if not rate_result.allowed:
+        logger.warning(f"Upload rate limit exceeded for {rate_id}: {rate_result.current_count}/{rate_result.limit}")
+        raise RateLimitExceeded(
+            result=rate_result,
+            message=f"Upload rate limit exceeded: {rate_result.limit} uploads per {rate_result.window_seconds} seconds"
+        )
+
+    s3, error = require_s3_configured()
+    if error:
+        return error
+
+    bucket = arguments.get("bucket", "claude-code")
+    key = arguments.get("key")
+    overwrite = bool(arguments.get("overwrite", False))
+
+    key_error = _validate_upload_key(key)
+    if key_error:
+        return {"content": [{"type": "text", "text": f"Erro: {key_error}"}], "isError": True}
+
+    try:
+        minutes = int(arguments.get("expires_minutes", UPLOAD_LINK_DEFAULT_MINUTES))
+    except (TypeError, ValueError):
+        return {"content": [{"type": "text", "text": "Erro: expires_minutes deve ser inteiro"}], "isError": True}
+    if not 1 <= minutes <= UPLOAD_LINK_MAX_MINUTES:
+        return {
+            "content": [{"type": "text", "text": f"Erro: expires_minutes deve estar entre 1 e {UPLOAD_LINK_MAX_MINUTES}"}],
+            "isError": True,
+        }
+
+    try:
+        if not overwrite and s3.object_exists(bucket, key):
+            return {
+                "content": [{"type": "text", "text": (
+                    f"Erro: {bucket}/{key} já existe. Escolha outro key ou passe overwrite=true "
+                    "para substituir o arquivo."
+                )}],
+                "isError": True,
+            }
+        url = s3.get_presigned_put_url(bucket, key, expires=minutes * 60)
+    except Exception as e:
+        return {
+            "content": [{"type": "text", "text": f"Erro ao gerar link de envio: {e}"}],
+            "isError": True,
+        }
+
+    ctx.upload_rate_limiter.record(rate_id)
+    text = fmt.format_upload_link(bucket, key, url, minutes)
+    return {"content": [{"type": "text", "text": text}]}
 
 
 def rlm_save_to_s3(arguments: dict, ctx: ToolContext) -> dict:

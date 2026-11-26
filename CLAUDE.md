@@ -92,12 +92,12 @@ src/rlm_mcp/
 │   └── s3_guard.py             # Validação config S3
 └── tools/
     ├── base.py            # text_response/error_response helpers
-    ├── schemas.py         # Definições de tools MCP (21 tools)
+    ├── schemas.py         # Definições de tools MCP (22 tools)
     ├── context.py         # Dependências compartilhadas pelos handlers
     └── handlers/          # Implementações de dados, busca, coleções, S3 e PDF
 ```
 
-## Tools Disponíveis (21 tools)
+## Tools Disponíveis (22 tools)
 
 | Categoria | Tool | Descrição |
 |-----------|------|-----------|
@@ -114,6 +114,7 @@ src/rlm_mcp/
 | **S3** | `rlm_list_buckets` | Lista buckets |
 | | `rlm_list_s3` | Lista objetos (paginação) |
 | | `rlm_upload_url` | Upload de URL para bucket |
+| | `rlm_upload_link` | Link temporário p/ enviar arquivo LOCAL sem credencial do Minio |
 | | `rlm_save_to_s3` | Salva variável(eis) no S3 |
 | **Busca** | `rlm_search_index` | Keyword/semantic/hybrid (max_results, paginação) |
 | | `rlm_search_code` | Busca estrutural em código (limit/offset/max_source_lines) |
@@ -236,8 +237,17 @@ rlm_collection(action="search", name="docs", terms=["instalação"])
 
 ## Upload de Arquivos
 
+Arquivo no computador do cliente → `rlm_upload_link` (não precisa de credencial do
+Minio na máquina). Devolve um comando `curl` com link pré-assinado: vale só para aquela
+chave, só escrita, expira em 15 min (máx. 60) e não sobrescreve sem `overwrite=true`.
+Funciona porque o servidor usa o endereço público do Minio (`MINIO_ENDPOINT=s3.drsolution.online`);
+com endpoint interno, o link gerado não abriria de fora.
+
 ```bash
-# Via Minio CLI (principal)
+# 1. rlm_upload_link(key="pdfs/relatorio.pdf") → copie o curl devolvido
+curl -sS --fail -X PUT -H 'Content-Type: application/pdf' -T relatorio.pdf '<link>'
+
+# Alternativa com credencial local: Minio CLI
 mc cp arquivo.csv minio/claude-code/data/
 mc cp relatorio.pdf minio/claude-code/pdfs/
 
@@ -259,7 +269,7 @@ Tipos: text, json, lines, csv, code, pdf, pdf_ocr. Bucket padrão: `claude-code`
 
 ## Segurança
 
-- **Rate limiting**: SSE 100/60s, uploads 10/60s (configurável via `RLM_SSE_RATE_LIMIT`, `RLM_UPLOAD_RATE_LIMIT`)
+- **Rate limiting**: SSE 100/60s, uploads 10/60s (`rlm_upload_url`, `rlm_upload_link`, `rlm_save_to_s3` compartilham) (configurável via `RLM_SSE_RATE_LIMIT`, `RLM_UPLOAD_RATE_LIMIT`)
 - **Memory protection**: auto-cleanup em 80% do limite, variáveis individuais max 50MB
 - **Sandbox (rlm_execute)**: isolamento por **subprocesso** `forkserver` (`sandbox_worker.py`) — código do user roda em filho efêmero com env scrubado (sem chaves), FDs fechados, `setrlimit`+`killpg` (timeout funciona fora da main thread). Trust assimétrico: o retorno filho→pai nunca executa código (JSON + unpickler com allowlist de tipos → fecha RCE-reverso por pickle). Deny-list AST (`repl.validate_code`) é só a 1ª camada. **Só dados** persistem entre execuções (funções/objetos/mutação in-place, não). Break-glass inseguro: `RLM_SANDBOX_MODE=inprocess`.
 - **Lockdown B2 (FS/rede)** (`sandbox_lockdown.py`): quando ativo (Linux + `RLM_SANDBOX_LOCKDOWN`≠`off`), o filho aplica **Landlock** (allowlist de FS: `/usr…` RO + `/dev/shm` RW; nega `/persist`/`/data`/resto) + **seccomp** (corte de rede: `socket`/`connect`/… → `EPERM`) logo antes do `exec`, via `ctypes` *unprivileged* (sem mudar a postura do container). Default `warn` (degrada p/ B1 + WARNING se Landlock/seccomp indisponível); `required` = fail-closed; `off` = break-glass. Resíduo pós-B2: dados que o pai já enviou seguem em memória do filho (por design); sem cgroup por-filho (CPU/mem via RLIMIT/deadline); em `warn`/`off` ou kernel sem Landlock, reverte ao resíduo B1 (escape lê `/persist`+`/data`).

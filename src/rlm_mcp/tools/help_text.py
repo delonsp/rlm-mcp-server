@@ -35,6 +35,10 @@ Estrutura recomendada:
   logs/    → Logs (.log)
   output/  → Resultados de análises
 
+Enviar arquivo LOCAL (do seu computador), sem credenciais do Minio:
+  rlm_upload_link(key="pdfs/livro.pdf")   → devolve comando curl; rode no terminal local
+  rlm_process_pdf(key="pdfs/livro.pdf")   → depois do envio
+
 Upload de URL externa direto para S3:
   rlm_upload_url(url="https://example.com/data.csv", key="data/externo.csv")
 
@@ -162,7 +166,7 @@ criadas no execute ficam só em memória.
 **Rate Limiting:**
   /message (SSE): 100 req / 60s (por session)
   /mcp (direto): 100 req / 60s (por IP)
-  rlm_upload_url: 10 uploads / 60s
+  rlm_upload_url / rlm_upload_link / rlm_save_to_s3: 10 uploads / 60s (limite compartilhado)
 
 **Limites de Memória:**
   Variável individual: RLM_MAX_VAR_SIZE_MB (padrão: 50MB)

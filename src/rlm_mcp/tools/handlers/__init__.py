@@ -39,6 +39,7 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "rlm_list_buckets": s3_tools.rlm_list_buckets,
     "rlm_list_s3": s3_tools.rlm_list_s3,
     "rlm_upload_url": s3_tools.rlm_upload_url,
+    "rlm_upload_link": s3_tools.rlm_upload_link,
     "rlm_save_to_s3": s3_tools.rlm_save_to_s3,
     "rlm_batch_load_s3": s3_tools.rlm_batch_load_s3,
     "rlm_batch_upload_s3": s3_tools.rlm_batch_upload_s3,

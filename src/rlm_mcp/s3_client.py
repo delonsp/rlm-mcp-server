@@ -207,9 +207,9 @@ class S3Client:
 
         try:
             url = self.client.presigned_put_object(
-                bucket,
-                key,
-                expires=timedelta(seconds=expires)
+                bucket_name=bucket,
+                object_name=key,
+                expires=timedelta(seconds=expires),
             )
             logger.info(f"URL de upload gerada para {bucket}/{key}")
             return url

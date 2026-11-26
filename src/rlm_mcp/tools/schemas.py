@@ -2,7 +2,7 @@
 
 Defines the TOOL_SCHEMAS constant with all tool definitions extracted from get_tools_list().
 
-Consolidated from 29 to 19 tools (now 21 with rlm_repertorio and rlm_read):
+Consolidated from 29 to 19 tools (now 22 with rlm_repertorio, rlm_read and rlm_upload_link):
 - Collections (6→1): rlm_collection with action parameter
 - Tasks (3→1): rlm_task with action parameter
 - Batch S3 load: absorbed into rlm_load_s3 via keys[] parameter
@@ -321,6 +321,29 @@ Exemplo: rlm_upload_url(url="https://example.com/data.csv", key="data/file.csv")
                 "bucket": {"type": "string", "default": "claude-code"}
             },
             "required": ["url", "key"]
+        }
+    },
+    {
+        "name": "rlm_upload_link",
+        "description": """Gera link TEMPORÁRIO para enviar um arquivo que está no SEU computador (local) ao Minio/S3, SEM credenciais do Minio.
+
+Use quando o arquivo é local (não tem URL pública). Não peça nem configure credenciais do Minio: use esta tool.
+1. rlm_upload_link(key="pdfs/livro.pdf") → devolve um comando curl pronto
+2. Rode o curl no terminal local, trocando <ARQUIVO_LOCAL> pelo caminho do arquivo
+3. rlm_process_pdf(key="pdfs/livro.pdf") ou rlm_load_s3(key=..., name=..., data_type="pdf")
+
+O link vale só para essa chave, só para escrita, e expira (padrão 15 min, máx. 60). Não sobrescreve arquivo existente, a menos que overwrite=true.""",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "description": "Caminho destino no bucket (ex.: pdfs/livro.pdf)"},
+                "bucket": {"type": "string", "default": "claude-code"},
+                "expires_minutes": {"type": "integer", "default": 15, "minimum": 1, "maximum": 60,
+                                    "description": "Validade do link em minutos"},
+                "overwrite": {"type": "boolean", "default": False,
+                              "description": "Permite substituir um arquivo que já existe na chave"}
+            },
+            "required": ["key"]
         }
     },
     {
