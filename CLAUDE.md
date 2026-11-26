@@ -118,7 +118,7 @@ src/rlm_mcp/
 | | `rlm_save_to_s3` | Salva variável(eis) no S3 |
 | **Busca** | `rlm_search_index` | Keyword/semantic/hybrid (max_results, paginação) |
 | | `rlm_search_code` | Busca estrutural em código (limit/offset/max_source_lines) |
-| **Coleções** | `rlm_collection` | create, add, list, info, rebuild, search, delete |
+| **Coleções** | `rlm_collection` | create, add, remove, list, info, rebuild, search, delete (`remove` tira da coleção sem apagar a variável) |
 | **Repertório** | `rlm_repertorio` | buscar_rubrica, repertorizar, info (homeopatia, fonte kent_repertorio) |
 | **PDF/Tasks** | `rlm_process_pdf` | Extrai texto de PDF |
 | | `rlm_task` | Gerencia tasks assíncronas |
@@ -170,6 +170,7 @@ src/rlm_mcp/
 ```python
 rlm_collection(action="create", name="docs", description="Documentação")
 rlm_collection(action="add", name="docs", vars=["doc1", "doc2"])
+rlm_collection(action="remove", name="docs", vars=["doc2"])   # só a associação
 rlm_collection(action="search", name="docs", terms=["instalação"])
 ```
 - Índice combinado reconstruído no startup e antes da busca quando alguma fonte muda;

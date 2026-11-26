@@ -14,7 +14,7 @@ from rlm_mcp.tools.schemas import TOOL_SCHEMAS
 # Nomes internos que não aparecem no schema público mas são alvos de
 # dispatch recursivo (routers rlm_collection/rlm_task e modos batch).
 INTERNAL_DISPATCH_NAMES = {
-    "rlm_collection_create", "rlm_collection_add", "rlm_collection_list",
+    "rlm_collection_create", "rlm_collection_add", "rlm_collection_remove", "rlm_collection_list",
     "rlm_collection_info", "rlm_collection_rebuild", "rlm_collection_delete",
     "rlm_search_collection",
     "rlm_task_status", "rlm_task_list", "rlm_task_cancel",

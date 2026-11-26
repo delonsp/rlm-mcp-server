@@ -54,6 +54,7 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "rlm_collection": collection_tools.rlm_collection,
     "rlm_collection_create": collection_tools.rlm_collection_create,
     "rlm_collection_add": collection_tools.rlm_collection_add,
+    "rlm_collection_remove": collection_tools.rlm_collection_remove,
     "rlm_collection_list": collection_tools.rlm_collection_list,
     "rlm_collection_info": collection_tools.rlm_collection_info,
     "rlm_collection_rebuild": collection_tools.rlm_collection_rebuild,

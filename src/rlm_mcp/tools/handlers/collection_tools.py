@@ -1,6 +1,6 @@
 """
 Handlers de coleções: rlm_collection (router consolidado), create/add/
-list/info/rebuild/delete e rlm_search_collection (BM25 + fallback híbrido
+remove/list/info/rebuild/delete e rlm_search_collection (BM25 + fallback híbrido
 + auto-tokenize phrase-trap).
 
 Corpos movidos verbatim do call_tool monolítico (http_server).
@@ -26,7 +26,7 @@ def rlm_collection(arguments: dict, ctx: ToolContext) -> dict:
     # Nome obrigatório e não-vazio nas ações que operam sobre uma coleção. Antes
     # só 'delete' validava; create/add/info/rebuild/search propagavam "" e
     # inseriam/consultavam coleção sem nome no SQLite silenciosamente.
-    if action in ("create", "add", "info", "rebuild", "delete", "search"):
+    if action in ("create", "add", "remove", "info", "rebuild", "delete", "search"):
         if not str(arguments.get("name", "")).strip():
             return {
                 "content": [{"type": "text", "text": f"Erro: 'name' da coleção é obrigatório para action='{action}'"}],
@@ -37,6 +37,9 @@ def rlm_collection(arguments: dict, ctx: ToolContext) -> dict:
         arguments = {"name": arguments.get("name", ""), "description": arguments.get("description")}
     elif action == "add":
         name = "rlm_collection_add"
+        arguments = {"collection": arguments.get("name", ""), "vars": arguments.get("vars", [])}
+    elif action == "remove":
+        name = "rlm_collection_remove"
         arguments = {"collection": arguments.get("name", ""), "vars": arguments.get("vars", [])}
     elif action == "list":
         name = "rlm_collection_list"
@@ -129,6 +132,71 @@ def rlm_collection_add(arguments: dict, ctx: ToolContext) -> dict:
             "content": [
                 {"type": "text", "text": f"Erro ao adicionar à coleção: {e}"}
             ],
+            "isError": True
+        }
+
+
+def rlm_collection_remove(arguments: dict, ctx: ToolContext) -> dict:
+    """Tira variáveis de uma coleção SEM apagá-las (só a associação).
+
+    Não exige que a variável exista no REPL: membros órfãos (variável já
+    apagada) também precisam poder sair da coleção.
+    """
+    repl = ctx.repl
+    try:
+        persistence = get_persistence()
+        coll_name = arguments["collection"]
+        var_names = arguments.get("vars")
+
+        if (not isinstance(var_names, list) or not var_names
+                or not all(isinstance(v, str) and v.strip() for v in var_names)):
+            return {"content": [{"type": "text",
+                                 "text": "Erro: 'vars' deve ser uma lista não vazia de nomes de variáveis."}],
+                    "isError": True}
+        var_names = list(dict.fromkeys(v.strip() for v in var_names))
+
+        if persistence.get_collection_info(coll_name) is None:
+            return {"content": [{"type": "text", "text": f"Coleção '{coll_name}' não existe."}],
+                    "isError": True}
+
+        members = set(persistence.get_collection_vars(coll_name))
+        to_remove = [v for v in var_names if v in members]
+        not_members = [v for v in var_names if v not in members]
+        if not to_remove:
+            return {"content": [{"type": "text",
+                                 "text": f"Nenhuma dessas variáveis está na coleção '{coll_name}': "
+                                         f"{', '.join(not_members)}"}],
+                    "isError": True}
+
+        removed = persistence.remove_from_collection(coll_name, to_remove)
+        remaining = persistence.get_collection_vars(coll_name)
+        still_there = [v for v in to_remove if v in remaining]
+        if still_there:
+            return {"content": [{"type": "text",
+                                 "text": f"Erro ao remover da coleção '{coll_name}' (ver logs). "
+                                         f"Continuam na coleção: {', '.join(still_there)}"}],
+                    "isError": True}
+
+        # Republica o índice combinado sem os removidos (a busca também
+        # sincronizaria sozinha, mas assim o estado fica coerente na hora).
+        combined_var_name = f"_coll_{coll_name}_combined"
+        if remaining:
+            refresh_collection(repl, coll_name, remaining)
+        else:
+            repl.variables.pop(combined_var_name, None)
+            repl.variables.pop(f"_coll_{coll_name}_mapping", None)
+            clear_index(combined_var_name)
+
+        text = f"✅ {removed} variável(is) removida(s) da coleção '{coll_name}': {', '.join(to_remove)}"
+        text += "\nAs variáveis NÃO foram apagadas (continuam no RLM; use rlm_clear para apagar)."
+        if not_members:
+            text += f"\nJá não estavam na coleção: {', '.join(not_members)}"
+        text += f"\nRestam {len(remaining)} variável(is) na coleção."
+        return {"content": [{"type": "text", "text": text}]}
+
+    except Exception as e:
+        return {
+            "content": [{"type": "text", "text": f"Erro ao remover da coleção: {e}"}],
             "isError": True
         }
 

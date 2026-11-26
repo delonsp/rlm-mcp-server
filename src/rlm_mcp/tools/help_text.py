@@ -114,6 +114,9 @@ Criar e popular:
   rlm_collection(action="create", name="docs", description="Documentação técnica")
   rlm_collection(action="add", name="docs", vars=["manual1", "manual2", "manual3"])
 
+Tirar da coleção sem apagar a variável (vale também p/ membro órfão):
+  rlm_collection(action="remove", name="docs", vars=["manual3"])
+
 Buscar em todos de uma vez (LEXICAL — casa palavras/tokens, não significado):
   rlm_collection(action="search", name="docs", terms=["configuração", "instalação"])
   • Termos = ARRAY de palavras. Frase ("a b c") casa literal numa linha → quase zero;
@@ -207,7 +210,7 @@ def get_help_text(topic: str = "all") -> str:
         "# RLM MCP Server — Guia Rápido",
         "",
         "Servidor MCP com REPL Python persistente para processar milhões de caracteres.",
-        "21 tools | Leitura com referência | Persistência SQLite | S3/Minio | Tree-sitter | Embeddings vetoriais",
+        "22 tools | Leitura com referência | Persistência SQLite | S3/Minio | Tree-sitter | Embeddings vetoriais",
         "",
         "Tópicos: rlm_help(topic=\"workflows|s3|search|code|pdf|collections|execute\")",
         "",

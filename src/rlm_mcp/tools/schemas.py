@@ -451,6 +451,7 @@ Exemplo: rlm_search_code(var_name="app", query="parse", kind="function", include
 Ações:
 - create: Cria coleção. Params: name, description
 - add: Adiciona variáveis. Params: name, vars[]
+- remove: Tira variáveis da coleção SEM apagá-las (só a associação; vale p/ membro órfão). Params: name, vars[]
 - list: Lista todas as coleções
 - info: Info de uma coleção. Params: name
 - rebuild: Reconstrói índice. Params: name
@@ -474,6 +475,7 @@ BUSCA (search) — leia antes de usar:
 Exemplos:
   rlm_collection(action="create", name="docs", description="Documentação")
   rlm_collection(action="add", name="docs", vars=["doc1","doc2"])
+  rlm_collection(action="remove", name="docs", vars=["doc2"])
   rlm_collection(action="search", name="docs", terms=["instalação","config"])
   rlm_collection(action="search", name="docs", terms=['"erro fatal"'], snippet_len=250)
   rlm_collection(action="list")""",
@@ -482,15 +484,15 @@ Exemplos:
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["create", "add", "list", "info", "rebuild", "search", "delete"],
+                    "enum": ["create", "add", "remove", "list", "info", "rebuild", "search", "delete"],
                     "description": "Ação a executar"
                 },
-                "name": {"type": "string", "description": "Nome da coleção (para create/add/info/rebuild/search)"},
+                "name": {"type": "string", "description": "Nome da coleção (para create/add/remove/info/rebuild/search/delete)"},
                 "description": {"type": "string", "description": "Descrição (para create)"},
                 "vars": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Variáveis para adicionar (para add)"
+                    "description": "Variáveis para adicionar (add) ou tirar da coleção (remove)"
                 },
                 "terms": {
                     "type": "array",
