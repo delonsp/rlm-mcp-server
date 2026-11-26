@@ -114,6 +114,8 @@ def persist_and_index(var_name: str, value, repl: "PythonREPL") -> tuple[str, st
                                               metadata={"source": info.source} if info else None)
             if saved:
                 persist_msg = "💾 Persistido"
+                from .. import dedup
+                dedup.record(var_name, value)
             else:
                 error_msg = "\n⚠️ Erro de persistência: save_variable retornou False"
 

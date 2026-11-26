@@ -15,6 +15,7 @@ import socket
 from urllib.parse import urlparse
 
 from ... import response_formatter as fmt
+from ... import dedup
 from ... import code_parser
 from ...pdf_parser import extract_pdf
 from ...rate_limiter import RateLimitExceeded
@@ -72,6 +73,7 @@ def rlm_load_s3(arguments: dict, ctx: ToolContext) -> dict:
         arguments_for_batch = {
             "keys": arguments["keys"],
             "bucket": arguments.get("bucket", "claude-code"),
+            "allow_duplicate": bool(arguments.get("allow_duplicate")),
         }
         return ctx.call_tool("rlm_batch_load_s3", arguments_for_batch, ctx.client_id)
 
@@ -122,6 +124,9 @@ def rlm_load_s3(arguments: dict, ctx: ToolContext) -> dict:
                     }
 
                 data = pdf_result.text
+                refusal, dup_warning = dedup.guard(var_name, data, bool(arguments.get("allow_duplicate")))
+                if refusal:
+                    return refusal
                 result = repl.load_data(name=var_name, data=data, data_type="text", source=f"s3:{bucket}/{key}")
                 if not result.success:
                     return {"content": [{"type": "text", "text": result.stderr}], "isError": True}
@@ -137,6 +142,8 @@ def rlm_load_s3(arguments: dict, ctx: ToolContext) -> dict:
                     bucket, key, var_name, info['size_human'], data_type,
                     result, persist_msg, index_msg, persist_error, pdf_info=pdf_info,
                 )
+                if dup_warning:
+                    text += "\n" + dup_warning
                 return {"content": [{"type": "text", "text": text}]}
             finally:
                 import os
@@ -145,6 +152,11 @@ def rlm_load_s3(arguments: dict, ctx: ToolContext) -> dict:
         # Regular file handling
         data = s3.get_object_text(bucket, key)
         actual_type = "text" if data_type == "code" else data_type
+        dup_warning = ""
+        if actual_type == "text":
+            refusal, dup_warning = dedup.guard(var_name, data, bool(arguments.get("allow_duplicate")))
+            if refusal:
+                return refusal
         result = repl.load_data(name=var_name, data=data, data_type=actual_type, source=f"s3:{bucket}/{key}")
         if not result.success:
             return {"content": [{"type": "text", "text": result.stderr}], "isError": True}
@@ -167,6 +179,8 @@ def rlm_load_s3(arguments: dict, ctx: ToolContext) -> dict:
             bucket, key, var_name, info['size_human'], data_type,
             result, persist_msg, index_msg, persist_error,
         )
+        if dup_warning:
+            text += "\n" + dup_warning
         return {"content": [{"type": "text", "text": text}]}
 
     except Exception as e:
@@ -437,6 +451,7 @@ def rlm_batch_load_s3(arguments: dict, ctx: ToolContext) -> dict:
 
     bucket = arguments.get("bucket", "claude-code")
     keys_list = arguments["keys"]
+    allow_dup_all = bool(arguments.get("allow_duplicate"))
 
     if not keys_list:
         return {"content": [{"type": "text", "text": "Erro: lista 'keys' vazia."}], "isError": True}
@@ -459,6 +474,7 @@ def rlm_batch_load_s3(arguments: dict, ctx: ToolContext) -> dict:
         # Map downloaded data to items
         downloads_by_key = {r["key"]: r for r in download_results}
         load_results = []
+        dup_warnings = []
 
         for item in keys_list:
             key = item["key"]
@@ -481,6 +497,18 @@ def rlm_batch_load_s3(arguments: dict, ctx: ToolContext) -> dict:
                 except UnicodeDecodeError:
                     text_data = raw.decode("latin-1")
 
+                if data_type in ("text", "code"):
+                    refusal, warn = dedup.guard(var_name, text_data,
+                                                allow_dup_all or bool(item.get("allow_duplicate")))
+                    if refusal:
+                        load_results.append({
+                            "name": var_name, "key": key, "size_human": dl["size_human"],
+                            "data_type": data_type, "success": False,
+                            "error": refusal["content"][0]["text"],
+                        })
+                        continue
+                    if warn:
+                        dup_warnings.append(f"[{var_name}] " + warn)
                 result = repl.load_data(name=var_name, data=text_data, data_type=data_type, source=f"s3:{bucket}/{key}")
                 if result.success:
                     value = repl.variables.get(var_name)
@@ -502,6 +530,8 @@ def rlm_batch_load_s3(arguments: dict, ctx: ToolContext) -> dict:
                 })
 
         text = fmt.format_batch_load_s3(load_results)
+        if dup_warnings:
+            text += "\n" + "\n".join(dup_warnings)
         return {"content": [{"type": "text", "text": text}]}
 
     # Large batch → async task

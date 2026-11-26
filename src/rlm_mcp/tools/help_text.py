@@ -39,6 +39,10 @@ Enviar arquivo LOCAL (do seu computador), sem credenciais do Minio:
   rlm_upload_link(key="pdfs/livro.pdf")   → devolve comando curl; rode no terminal local
   rlm_process_pdf(key="pdfs/livro.pdf")   → depois do envio
 
+Conteúdo repetido: carregar texto IDÊNTICO a outra variável (mesmo com outro nome) é recusado;
+use allow_duplicate=true para forçar. Se >=90% já existir em outra variável, carrega e avisa.
+Ao adicionar numa coleção, avisa se o item repete outro membro.
+
 Upload de URL externa direto para S3:
   rlm_upload_url(url="https://example.com/data.csv", key="data/externo.csv")
 

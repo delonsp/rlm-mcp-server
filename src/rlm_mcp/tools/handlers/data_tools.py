@@ -12,6 +12,7 @@ import json
 from ... import response_formatter as fmt
 from ... import code_parser
 from ...pdf_parser import extract_pdf
+from ... import dedup
 from ...persistence import get_persistence
 from ...services.persistence_service import persist_and_index
 from ...vector_index import get_vector_index
@@ -48,6 +49,12 @@ def rlm_load_data(arguments: dict, ctx: ToolContext) -> dict:
     # "code" loads as text but also auto-parses the code structure
     actual_type = "text" if data_type == "code" else data_type
 
+    dup_warning = ""
+    if actual_type == "text":
+        refusal, dup_warning = dedup.guard(var_name, data, bool(arguments.get("allow_duplicate")))
+        if refusal:
+            return refusal
+
     result = repl.load_data(name=var_name, data=data, data_type=actual_type)
     if not result.success:
         # Sem isto, JSON inválido etc. retornava resposta de SUCESSO
@@ -80,6 +87,8 @@ def rlm_load_data(arguments: dict, ctx: ToolContext) -> dict:
         data_type=data_type, exec_result=result,
         persist_msg=persist_msg, index_msg=index_msg, persist_error=persist_error,
     )
+    if dup_warning:
+        output += "\n" + dup_warning
 
     return {"content": [{"type": "text", "text": output}]}
 
@@ -127,6 +136,9 @@ def rlm_load_file(arguments: dict, ctx: ToolContext) -> dict:
 
             data = pdf_result.text
             var_name = arguments["name"]
+            refusal, dup_warning = dedup.guard(var_name, data, bool(arguments.get("allow_duplicate")))
+            if refusal:
+                return refusal
             result = repl.load_data(
                 name=var_name,
                 data=data,
@@ -144,6 +156,8 @@ def rlm_load_file(arguments: dict, ctx: ToolContext) -> dict:
             persist_and_index(var_name, repl.variables.get(var_name), repl)
 
             text = fmt.format_file_load_pdf(path, pdf_result, result, var_name)
+            if dup_warning:
+                text += "\n" + dup_warning
             return {"content": [{"type": "text", "text": text}]}
 
         # Regular file handling
@@ -152,6 +166,11 @@ def rlm_load_file(arguments: dict, ctx: ToolContext) -> dict:
 
         var_name = arguments["name"]
         actual_type = "text" if data_type == "code" else data_type
+        dup_warning = ""
+        if actual_type == "text":
+            refusal, dup_warning = dedup.guard(var_name, data, bool(arguments.get("allow_duplicate")))
+            if refusal:
+                return refusal
         result = repl.load_data(
             name=var_name,
             data=data,
@@ -178,11 +197,10 @@ def rlm_load_file(arguments: dict, ctx: ToolContext) -> dict:
         # restart e nunca ganha índice/embeddings. Achado corretude #6.
         persist_and_index(var_name, repl.variables.get(var_name), repl)
 
-        return {
-            "content": [
-                {"type": "text", "text": fmt.format_execution_result(result)}
-            ]
-        }
+        text = fmt.format_execution_result(result)
+        if dup_warning:
+            text += "\n" + dup_warning
+        return {"content": [{"type": "text", "text": text}]}
     except FileNotFoundError:
         return {
             "content": [
@@ -213,17 +231,61 @@ def rlm_var_info(arguments: dict, ctx: ToolContext) -> dict:
 
 
 def rlm_clear(arguments: dict, ctx: ToolContext) -> dict:
+    """name → apaga DE VEZ (memória + banco + índice + embeddings + coleções).
+    all=true → só libera a memória (apagar o banco inteiro num comando seria perigoso).
+
+    Até 2026-11 o rlm_clear(name) só tirava da memória: a variável voltava no
+    próximo restart (delete_variable existia desde a persistência, nunca ligado).
+    A limpeza automática por memória (repl._auto_cleanup) é outro caminho e
+    continua sem tocar no banco.
+    """
     repl = ctx.repl
     if arguments.get("all"):
         count = repl.clear_all()
-        text = f"Todas as {count} variáveis foram removidas."
-    elif "name" in arguments:
-        if repl.clear_variable(arguments["name"]):
-            text = f"Variável '{arguments['name']}' removida."
-        else:
-            text = f"Variável '{arguments['name']}' não encontrada."
+        text = (f"{count} variáveis liberadas da MEMÓRIA. Nada foi apagado do banco: as variáveis salvas "
+                f"voltam no próximo reinício do servidor. Para apagar uma de vez, use rlm_clear(name=...).")
+        return {"content": [{"type": "text", "text": text}]}
+
+    name = arguments.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return {"content": [{"type": "text", "text": "Especifique 'name' ou 'all=true'."}]}
+
+    try:
+        persistence = get_persistence()
+        in_db = persistence.variable_exists(name)
+        colls = persistence.get_collections_for_var(name)
+    except Exception as e:
+        return {"content": [{"type": "text",
+                             "text": f"Erro ao consultar o banco; nada foi apagado: {e}"}],
+                "isError": True}
+
+    in_mem = repl.clear_variable(name)
+    if not (in_mem or in_db or colls):
+        return {"content": [{"type": "text", "text": f"Variável '{name}' não encontrada."}]}
+
+    problems = []
+    if in_db and not persistence.delete_variable(name):
+        problems.append("não consegui apagar do banco (ver logs) — ela pode voltar no próximo reinício")
+    dedup.forget(name)
+    for coll in colls:
+        persistence.remove_from_collection(coll, [name])
+    still_in = [c for c in colls if name in persistence.get_collection_vars(c)]
+    if still_in:
+        problems.append(f"continua listada nas coleções: {', '.join(still_in)}")
+
+    if in_db:
+        where = "memória, banco, índice e embeddings" if in_mem else "banco, índice e embeddings (não estava carregada na memória)"
+        text = f"🗑️ Variável '{name}' apagada de vez ({where})."
+    elif in_mem:
+        text = f"Variável '{name}' removida da memória (não estava salva no banco)."
     else:
-        text = "Especifique 'name' ou 'all=true'."
+        text = f"Variável '{name}' já não existia; restava só a associação em coleção."
+    left_colls = [c for c in colls if c not in still_in]
+    if left_colls:
+        text += f"\nTambém saiu das coleções: {', '.join(left_colls)}."
+    if problems:
+        text += "\n⚠️ Atenção: " + "; ".join(problems) + "."
+        return {"content": [{"type": "text", "text": text}], "isError": True}
     return {"content": [{"type": "text", "text": text}]}
 
 

@@ -196,7 +196,7 @@ claude --mcp-restart
 | `rlm_read` | Lê passagem exata com fonte, linhas, páginas conhecidas e versão |
 | `rlm_list_vars` | Lista variáveis disponíveis |
 | `rlm_var_info` | Info detalhada de uma variável |
-| `rlm_clear` | Limpa variáveis |
+| `rlm_clear` | `name`: apaga de vez (memória + banco + coleções); `all=true`: só libera a memória |
 | `rlm_memory` | Estatísticas de memória |
 | `rlm_load_s3` | Carrega arquivo do Minio/S3 (text, json, csv, lines, **pdf**, **pdf_ocr**) |
 | `rlm_list_buckets` | Lista buckets do Minio |
@@ -394,7 +394,7 @@ O sandbox bloqueia imports perigosos. Use apenas imports permitidos.
 ### Memória insuficiente
 
 1. Aumente `RLM_MAX_MEMORY_MB`
-2. Use `rlm_clear` para limpar variáveis não usadas
+2. Use `rlm_clear(name=...)` para apagar de vez variáveis não usadas (`all=true` só libera a memória)
 3. Processe dados em chunks menores
 
 ## Desenvolvimento

@@ -108,7 +108,7 @@ src/rlm_mcp/
 | **Leitura** | `rlm_read` | Passagem exata, fonte, linhas, páginas conhecidas e versão |
 | **Gerenciamento** | `rlm_list_vars` | Lista variáveis (paginação: offset/limit) |
 | | `rlm_var_info` | Info de uma variável |
-| | `rlm_clear` | Limpa variáveis |
+| | `rlm_clear` | `name`: apaga de vez (memória + banco + índices + embeddings + coleções); `all=true`: só libera a memória |
 | | `rlm_memory` | Uso de memória + stats persistência |
 | | `rlm_pin_var` | Protege variável do GC |
 | **S3** | `rlm_list_buckets` | Lista buckets |
@@ -171,6 +171,11 @@ src/rlm_mcp/
 rlm_collection(action="create", name="docs", description="Documentação")
 rlm_collection(action="add", name="docs", vars=["doc1", "doc2"])
 rlm_collection(action="remove", name="docs", vars=["doc2"])   # só a associação
+```
+
+**Conteúdo repetido** (`dedup.py`, desde 2026-11-26): toda carga de texto (load_data/load_s3/load_file/batch) ganha uma impressão digital (tokens normalizados + amostra de 6-gramas, tabela `fingerprints`). Texto IDÊNTICO a outra variável é recusado (`allow_duplicate=true` força); >=90% contido em qualquer direção só avisa; `rlm_collection add` avisa membro repetido. Variáveis antigas recebem a impressão em thread de fundo no startup. `rlm_clear(name)` apaga de vez (banco + índice + embeddings + impressão + coleções); `all=true` só libera a memória.
+
+```python
 rlm_collection(action="search", name="docs", terms=["instalação"])
 ```
 - Índice combinado reconstruído no startup e antes da busca quando alguma fonte muda;

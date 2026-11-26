@@ -560,6 +560,14 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"Erro no pre-warm do índice de repertório: {e}")
 
+        # Impressões digitais p/ detectar conteúdo repetido nas próximas cargas:
+        # só as que faltam, em thread de fundo (não atrasa o startup).
+        try:
+            from . import dedup
+            dedup.start_backfill(repl)
+        except Exception as e:
+            logger.warning(f"Erro ao iniciar backfill de impressões digitais: {e}")
+
     except Exception as e:
         logger.warning(f"Erro ao restaurar variáveis (pode ser primeira execução): {e}")
 

@@ -186,8 +186,14 @@ def test_collection_reports_missing_sources_even_without_hits(removal, term):
 
     if term == "marcador":
         assert available_name in response
-    assert missing_name in response
-    assert "incomplet" in response.lower()
+    if removal == "clear":
+        # rlm_clear(name) apaga de vez e tira da coleção: não há fonte "faltando".
+        assert missing_name not in response
+        assert "incomplet" not in response.lower()
+    else:
+        # GC só libera memória: a fonte segue na coleção e a busca avisa a falta.
+        assert missing_name in response
+        assert "incomplet" in response.lower()
 
 
 def _fake_pdfplumber(monkeypatch, text):

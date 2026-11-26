@@ -9,6 +9,7 @@ Corpos movidos verbatim do call_tool monolítico (http_server).
 import logging
 
 from ... import response_formatter as fmt
+from ... import dedup
 from ...collection_builder import collection_snapshot, refresh_collection
 from ...indexer import (
     get_index, clear_index,
@@ -125,6 +126,10 @@ def rlm_collection_add(arguments: dict, ctx: ToolContext) -> dict:
             text += f"\n\n🔍 Índice combinado atualizado: {len(combined_text):,} chars indexados"
             text += f"\n   Variáveis no índice: {len(all_vars)}"
 
+        warn = dedup.collection_warnings(repl, list(var_names), all_vars)
+        if warn:
+            text += "\n\n" + warn
+
         return {"content": [{"type": "text", "text": text}]}
 
     except Exception as e:
@@ -188,7 +193,7 @@ def rlm_collection_remove(arguments: dict, ctx: ToolContext) -> dict:
             clear_index(combined_var_name)
 
         text = f"✅ {removed} variável(is) removida(s) da coleção '{coll_name}': {', '.join(to_remove)}"
-        text += "\nAs variáveis NÃO foram apagadas (continuam no RLM; use rlm_clear para apagar)."
+        text += "\nAs variáveis NÃO foram apagadas (continuam no RLM; para apagar de vez use rlm_clear(name=...))."
         if not_members:
             text += f"\nJá não estavam na coleção: {', '.join(not_members)}"
         text += f"\nRestam {len(remaining)} variável(is) na coleção."
@@ -323,7 +328,7 @@ def rlm_collection_delete(arguments: dict, ctx: ToolContext) -> dict:
         clear_index(combined_var_name)
 
         text = (f"🗑️ Coleção '{coll_name}' removida (associação + índice combinado).\n"
-                f"As variáveis membras NÃO foram apagadas — use rlm_clear para isso.")
+                f"As variáveis membras NÃO foram apagadas — para apagar de vez use rlm_clear(name=...).")
         return {"content": [{"type": "text", "text": text}]}
 
     except Exception as e:

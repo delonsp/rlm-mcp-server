@@ -117,8 +117,48 @@ class PersistenceManager:
                 )
             """)
 
+            # Impressões digitais de conteúdo (detecção de repetição, dedup.py)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS fingerprints (
+                    var_name TEXT PRIMARY KEY,
+                    exact TEXT NOT NULL,
+                    n_tokens INTEGER NOT NULL,
+                    text_len INTEGER NOT NULL,
+                    sample BLOB NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+
             conn.commit()
             logger.info("Banco de dados SQLite inicializado")
+
+    def save_fingerprint(self, name: str, exact: str, n_tokens: int, text_len: int, sample: bytes) -> bool:
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO fingerprints (var_name, exact, n_tokens, text_len, sample, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (name, exact, n_tokens, text_len, sample, datetime.now().isoformat()),
+                )
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao salvar impressão digital de '{name}': {e}")
+            return False
+
+    def load_fingerprints(self) -> list[tuple]:
+        """(var_name, exact, n_tokens, text_len, sample) só de variáveis que ainda existem."""
+        with sqlite3.connect(self.db_path) as conn:
+            return conn.execute(
+                "SELECT f.var_name, f.exact, f.n_tokens, f.text_len, f.sample FROM fingerprints f "
+                "JOIN variables v ON v.name = f.var_name"
+            ).fetchall()
+
+    def delete_fingerprint(self, name: str) -> None:
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                conn.execute("DELETE FROM fingerprints WHERE var_name = ?", (name,))
+        except Exception as e:
+            logger.error(f"Erro ao remover impressão digital de '{name}': {e}")
 
     def save_variable(self, name: str, value: Any, metadata: dict = None) -> bool:
         """
@@ -204,6 +244,7 @@ class PersistenceManager:
                 cursor.execute("DELETE FROM variables WHERE name = ?", (name,))
                 cursor.execute("DELETE FROM indices WHERE var_name = ?", (name,))
                 cursor.execute("DELETE FROM embeddings WHERE var_name = ?", (name,))
+                cursor.execute("DELETE FROM fingerprints WHERE var_name = ?", (name,))
                 conn.commit()
 
             logger.info(f"Variável '{name}' removida")
@@ -212,6 +253,21 @@ class PersistenceManager:
         except Exception as e:
             logger.error(f"Erro ao remover variável '{name}': {e}")
             return False
+
+    def variable_exists(self, name: str) -> bool:
+        """True se a variável está salva no banco. Erros propagam (não viram 'não existe')."""
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute("SELECT 1 FROM variables WHERE name = ?", (name,)).fetchone()
+        return row is not None
+
+    def get_collections_for_var(self, var_name: str) -> list[str]:
+        """Coleções que listam a variável (inclusive associação órfã). Erros propagam."""
+        with sqlite3.connect(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT collection_name FROM collection_vars WHERE var_name = ? ORDER BY collection_name",
+                (var_name,),
+            ).fetchall()
+        return [r[0] for r in rows]
 
     def list_variables(self) -> list[dict]:
         """Lista todas as variáveis persistidas."""

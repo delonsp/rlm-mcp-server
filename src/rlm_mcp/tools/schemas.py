@@ -129,6 +129,7 @@ Tipos suportados:
         "inputSchema": {
             "type": "object",
             "properties": {
+                "allow_duplicate": {"type": "boolean", "default": False, "description": "Carrega mesmo se o conteúdo for IDÊNTICO a outra variável (por padrão é recusado; parecidos >=90% só geram aviso)"},
                 "name": {
                     "type": "string",
                     "description": "Nome da variável"
@@ -154,6 +155,7 @@ Tipos: text, json, lines, csv, code, pdf, pdf_ocr""",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "allow_duplicate": {"type": "boolean", "default": False, "description": "Carrega mesmo se o conteúdo for IDÊNTICO a outra variável (por padrão é recusado; parecidos >=90% só geram aviso)"},
                 "name": {
                     "type": "string",
                     "description": "Nome da variável"
@@ -186,6 +188,7 @@ Variáveis são auto-persistidas no SQLite.""",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "allow_duplicate": {"type": "boolean", "default": False, "description": "Carrega mesmo se o conteúdo for IDÊNTICO a outra variável (por padrão é recusado; parecidos >=90% só geram aviso)"},
                 "key": {
                     "type": "string",
                     "description": "Caminho/chave do objeto no bucket (modo único)"
@@ -250,7 +253,7 @@ Variáveis são auto-persistidas no SQLite.""",
     },
     {
         "name": "rlm_clear",
-        "description": "Remove variáveis do REPL. Use 'name' para uma específica ou 'all=true' para todas.",
+        "description": "Apaga variáveis. name: apaga DE VEZ (memória + banco + índice + embeddings) e tira das coleções — não volta no reinício. all=true: só libera a MEMÓRIA (nada sai do banco; as variáveis salvas voltam no próximo reinício).",
         "inputSchema": {
             "type": "object",
             "properties": {

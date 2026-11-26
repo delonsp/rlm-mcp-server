@@ -53,7 +53,10 @@ def test_remove_tira_da_busca_mas_mantem_variavel():
 def test_remove_membro_orfao():
     a, b = "rmo_" + uuid.uuid4().hex[:6], "rmk_" + uuid.uuid4().hex[:6]
     name = _coll((a, "texto orfao"), (b, "texto que fica"))
-    hs.call_tool("rlm_clear", {"name": a})  # variável some, associação fica órfã
+    # Simula órfão "de fábrica" (variável apagada por fora, associação ficou) —
+    # o rlm_clear(name) atual já tira das coleções, então não serve para isso.
+    hs.repl.clear_variable(a)
+    get_persistence().delete_variable(a)
     assert a in get_persistence().get_collection_vars(name)
 
     res = _remove(name, [a])
