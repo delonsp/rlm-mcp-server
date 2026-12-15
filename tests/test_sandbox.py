@@ -157,6 +157,25 @@ EXPLOITS = [
     ("string.Formatter", 'import string\nstring.Formatter().vformat("{0.__class__}", [""], {})'),
     ("help() introspect", 'help(str)'),
     ("dunder direto", 'x="".__class__'),
+    # revisão 2026-12-15: subir pelos frames do gerador até o worker e pegar o
+    # __import__ real em f_builtins — sem nenhum dunder em ast.Attribute.
+    ("gi_frame.f_back escape",
+     'def f():\n    yield g.gi_frame.f_back\n'
+     'g = f()\nfr = next(g)\n'
+     'imp = fr.f_back.f_builtins["__import__"]\nimp("os").getcwd()'),
+    ("traceback tb_frame", 'try:\n    1/0\nexcept Exception as e:\n    t = e.tb_frame'),
+    # O mesmo escape pelo match: `case object(gi_frame=x)` lê o atributo pelo
+    # nome, sem ast.Attribute (passava no validador e obtinha o os real).
+    ("match gi_frame escape",
+     'def f():\n    match g:\n        case object(gi_frame=gf):\n            pass\n'
+     '    match gf:\n        case object(f_back=fb):\n            pass\n    yield fb\n'
+     'g = f()\nfr = next(g)\n'
+     'match fr:\n    case object(f_back=wf):\n        pass\n'
+     'match wf:\n    case object(f_builtins=b):\n        pass\n'
+     'b["__import__"]("os").getcwd()'),
+    ("match dunder", 'match "":\n    case object(__class__=c):\n        pass'),
+    ("match posicional", 'match "":\n    case str(s):\n        pass'),
+    ("str.format por referência", 'f = "{0.__class__}".format\ny = f("")'),
 ]
 
 LEGIT = [
@@ -164,7 +183,42 @@ LEGIT = [
     ("json", 'import json\nprint(json.dumps({"a":1}))'),
     ("comprehension", 'd={i:i*2 for i in range(5)}\nprint(sum(d.values()))'),
     ("ciclo sem RecursionError", 'a=[1,2,3]\na.append(a)\nprint("ok cycle")'),
+    # Módulos chegam como cópia limpa: o uso normal tem que continuar igual.
+    ("submódulos permitidos",
+     'import collections.abc\nfrom collections import Counter\nfrom json import decoder\n'
+     'import json\nprint(Counter("aab")["a"], isinstance({}, collections.abc.Mapping),\n'
+     '      decoder.JSONDecodeError is json.JSONDecodeError)'),
+    ("re/statistics/calendar/datetime",
+     'import re, statistics, calendar, datetime\n'
+     'print(re.sub("a", "b", "AA", flags=re.IGNORECASE), statistics.mean([1, 2, 3]),\n'
+     '      calendar.isleap(2024), datetime.date(2024, 1, 1).year)'),
+    # (o sandbox não tem __build_class__: `class` nunca funcionou nele)
+    ("dataclasses/enum",
+     'import dataclasses, enum\n'
+     'P = dataclasses.make_dataclass("P", [("x", int, dataclasses.field(default=1))])\n'
+     'C = enum.Enum("C", "A B")\nprint(dataclasses.asdict(P()), C.A.value)'),
+    ("match sem padrão de classe",
+     'match [1, {"k": 2}]:\n    case [a, {"k": b}]:\n        print(a + b)'),
 ]
+
+
+# Revisão 2026-12-15: o módulo real expunha os módulos que ele mesmo importou
+# (dataclasses.sys.modules["os"], enum.bltns.eval, dataclasses.inspect...).
+@pytest.mark.parametrize("mod,attr", [
+    ("dataclasses", "sys"), ("calendar", "sys"), ("enum", "sys"), ("statistics", "sys"),
+    ("enum", "bltns"), ("dataclasses", "inspect"), ("re", "functools"), ("csv", "types"),
+    ("json", "codecs"), ("collections", "_sys"),
+])
+def test_modulo_permitido_nao_expoe_modulos_internos(repl, mod, attr):
+    r = repl.execute(f"import {mod}\nx = {mod}.{attr}")
+    assert not r.success
+    assert "AttributeError" in r.stderr
+
+
+def test_from_import_de_modulo_interno_falha(repl):
+    r = repl.execute("from dataclasses import sys")
+    assert not r.success
+    assert "ImportError" in r.stderr
 
 
 @pytest.mark.parametrize("label,code", EXPLOITS, ids=[e[0] for e in EXPLOITS])
@@ -180,10 +234,12 @@ def test_legit_passes(repl, label, code):
     assert r.success, f"{label}: stderr={r.stderr!r}"
 
 
-@pytest.mark.parametrize("mod", ["gzip", "zipfile", "tarfile", "os", "subprocess", "socket", "pathlib"])
+@pytest.mark.parametrize("mod", ["gzip", "zipfile", "tarfile", "os", "subprocess", "socket", "pathlib",
+                                 "typing"])
 def test_blocked_imports(repl, mod):
     """Task #13: gzip/zipfile/tarfile saíram do ALLOWED_IMPORTS (I/O de arquivo
-    burlando open()); os/subprocess/socket/pathlib permanecem bloqueados."""
+    burlando open()); os/subprocess/socket/pathlib permanecem bloqueados.
+    typing saiu em 2026-12-15: get_type_hints() avalia anotação em string com eval."""
     r = repl.execute(f"import {mod}")
     assert not r.success
     assert "SecurityError" in r.stderr
@@ -409,3 +465,58 @@ def test_hostile_done_without_blob(repl):
     outcome = _run_evil_service(_evil_done_no_blob, repl, timeout=3)
     assert time.monotonic() - t0 < 12          # não pendurou
     assert "x" not in outcome["result_vars"]   # var fantasma não entrou
+
+
+# ---------------------------------------------------------------------------
+# Revisão 2026-12-15: frames bloqueados, lockdown default, sem fork no filho
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("attr", sorted(__import__("rlm_mcp.repl", fromlist=["x"]).BLOCKED_ATTRIBUTES))
+def test_validate_code_bloqueia_atributos_de_frame(attr):
+    from rlm_mcp.repl import SecurityError, validate_code
+    with pytest.raises(SecurityError):
+        validate_code(f"x = obj.{attr}")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="default só muda no Linux")
+def test_lockdown_default_required_no_linux(monkeypatch):
+    monkeypatch.delenv("RLM_SANDBOX_LOCKDOWN", raising=False)
+    assert SafeREPL().sandbox_lockdown_mode == "required"
+
+
+def test_lockdown_env_explicito_prevalece(monkeypatch):
+    monkeypatch.setenv("RLM_SANDBOX_LOCKDOWN", "warn")
+    assert SafeREPL().sandbox_lockdown_mode == "warn"
+
+
+def _nofork_child(conn):
+    ok = sw._block_process_creation()
+    try:
+        pid = os.fork()
+    except OSError:
+        conn.send(("blocked", ok))
+        return
+    if pid == 0:
+        os._exit(0)
+    os.waitpid(pid, 0)
+    conn.send(("forked", ok))
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="RLIMIT_NPROC não se aplica a root")
+@pytest.mark.skipif(sys.platform == "darwin", reason="semântica de RLIMIT_NPROC difere no macOS")
+def test_filho_nao_consegue_fork_apos_bloqueio():
+    ctx = mp.get_context("fork")
+    parent, child = ctx.Pipe()
+    p = ctx.Process(target=_nofork_child, args=(child,))
+    p.start()
+    assert parent.poll(20)
+    result = parent.recv()
+    p.join(5)
+    assert result == ("blocked", True)
+
+
+def test_block_fork_ligado_por_padrao(repl):
+    params, shms = sw._build_params("x = 1", {}, repl)
+    assert params["block_fork"] is True
+    assert repl.execute("y = 2").success

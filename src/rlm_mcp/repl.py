@@ -14,6 +14,7 @@ import sys
 import traceback
 import signal
 import threading
+import types
 from io import StringIO
 from typing import Any, Optional
 from dataclasses import dataclass, field
@@ -38,7 +39,10 @@ ALLOWED_IMPORTS = {
     # Data/Time
     "datetime", "time", "calendar",
     # Estruturas de dados
-    "dataclasses", "typing", "enum",
+    "dataclasses", "enum",
+    # REMOVIDO: typing → typing.get_type_hints() avalia anotações em string com
+    #   eval, sem passar pelo validate_code (escape completo). Anotações nativas
+    #   (list[str], dict[str, int]) funcionam sem importar typing.
     # Texto e parsing
     "csv", "html", "xml.etree.ElementTree",
     # Hashing (read-only)
@@ -68,6 +72,17 @@ BLOCKED_BUILTINS = {
     "globals", "locals", "vars",
     "getattr", "setattr", "delattr",
     "exit", "quit",
+}
+
+
+# Atributos de introspecção de frame/código/traceback (não-dunder). Dão acesso a
+# f_globals/f_builtins de frames fora do namespace do sandbox (escape clássico).
+BLOCKED_ATTRIBUTES = {
+    "gi_frame", "gi_code", "gi_yieldfrom",
+    "cr_frame", "cr_code", "cr_await", "cr_origin",
+    "ag_frame", "ag_code", "ag_await",
+    "f_back", "f_globals", "f_builtins", "f_locals", "f_code",
+    "tb_frame", "tb_next",
 }
 
 
@@ -326,8 +341,47 @@ def _timeout_handler(signum, frame):
 # preservando comportamento idêntico.
 # ============================================================================
 
+def _import_allowed(name: str) -> bool:
+    """Mesma regra do safe_import: pacote-base na whitelist e fora da deny-list."""
+    base_module = name.split('.')[0]
+    return base_module in ALLOWED_IMPORTS and base_module not in BLOCKED_IMPORTS
+
+
+def _module_view(module: types.ModuleType, _seen: Optional[dict] = None) -> types.ModuleType:
+    """Cópia de um módulo permitido com só o que o código do usuário precisa.
+
+    O módulo real expõe os módulos que ele próprio importou: ``dataclasses.sys``
+    (e daí ``sys.modules["os"]``), ``enum.bltns`` (builtins reais, com eval/open),
+    ``dataclasses.inspect`` (frames), ``csv.types`` (CodeType). A cópia leva só
+    nomes públicos; um atributo que é módulo entra apenas se passaria no próprio
+    ``safe_import``, e também como cópia. Funções, classes e constantes são os
+    objetos originais (isinstance/except continuam funcionando).
+    """
+    if _seen is None:
+        _seen = {}
+    view = _seen.get(id(module))
+    if view is not None:
+        return view
+    view = types.ModuleType(module.__name__, module.__doc__)
+    _seen[id(module)] = view
+    for attr in dir(module):
+        if attr.startswith("_"):
+            continue
+        try:
+            value = getattr(module, attr)
+        except Exception:
+            continue
+        if isinstance(value, types.ModuleType):
+            if not _import_allowed(value.__name__):
+                continue
+            value = _module_view(value, _seen)
+        setattr(view, attr, value)
+    return view
+
+
 def safe_import(name: str, *args, **kwargs):
-    """Import customizado que valida contra a whitelist ALLOWED_IMPORTS."""
+    """Import customizado: valida contra a whitelist e devolve uma cópia limpa
+    do módulo (ver ``_module_view``), nunca o módulo real."""
     base_module = name.split('.')[0]
 
     if base_module in BLOCKED_IMPORTS:
@@ -339,7 +393,7 @@ def safe_import(name: str, *args, **kwargs):
             f"Permitidos: {', '.join(sorted(ALLOWED_IMPORTS))}"
         )
 
-    return __import__(name, *args, **kwargs)
+    return _module_view(__import__(name, *args, **kwargs))
 
 
 def create_safe_builtins() -> dict:
@@ -377,20 +431,36 @@ def validate_code(code: str) -> None:
                     raise SecurityError(
                         f"Funcao bloqueada: '{node.func.id}'"
                     )
-            # Bloqueia .format()/.format_map(): o protocolo de format string
-            # acessa atributos via string (ex: "{0.__class__}".format(x)),
-            # contornando o bloqueio de dunder que só vê nós ast.Attribute.
-            # Use f-strings — nelas os dunders viram nós AST e SÃO bloqueados.
-            elif isinstance(node.func, ast.Attribute):
-                if node.func.attr in ("format", "format_map"):
-                    raise SecurityError(
-                        f"Metodo bloqueado: '.{node.func.attr}()' (use f-string)"
-                    )
+
+        # Bloqueia .format/.format_map — chamada OU referência (`f = s.format`;
+        # `f(x)` não é mais um Call com .format): o protocolo de format string
+        # acessa atributos via string (ex: "{0.__class__}".format(x)),
+        # contornando o bloqueio de dunder que só vê nós ast.Attribute.
+        # Use f-strings — nelas os dunders viram nós AST e SÃO bloqueados.
+        if isinstance(node, ast.Attribute) and node.attr in ("format", "format_map"):
+            raise SecurityError(
+                f"Metodo bloqueado: '.{node.attr}()' (use f-string)"
+            )
+
+        # Bloqueia padrões de classe no match: `case object(gi_frame=f)` lê o
+        # atributo pelo NOME guardado no padrão, sem nó ast.Attribute — furava
+        # o bloqueio de frames e de dunders (`case object(__class__=c)`). Os
+        # posicionais (`case C(v)`) leem C.__match_args__, que o usuário define.
+        if isinstance(node, ast.MatchClass):
+            raise SecurityError(
+                "Padrao de classe no match bloqueado ('case X(...)'): le atributos pelo nome"
+            )
 
         # Bloqueia QUALQUER referência (não só chamada) a builtin perigoso —
         # fecha o bypass por aliasing: `g = getattr; g(o, '__class__')`.
         if isinstance(node, ast.Name) and node.id in BLOCKED_BUILTINS:
             raise SecurityError(f"Nome bloqueado: '{node.id}'")
+
+        # Bloqueia introspecção de frames/tracebacks: `gen.gi_frame.f_back`
+        # sobe até o frame do worker e `f_builtins['__import__']` devolve o
+        # import real — sem nenhum dunder em ast.Attribute.
+        if isinstance(node, ast.Attribute) and node.attr in BLOCKED_ATTRIBUTES:
+            raise SecurityError(f"Acesso a atributo bloqueado: '{node.attr}'")
 
         # Bloqueia acesso a atributos dunder
         if isinstance(node, ast.Attribute):
@@ -522,10 +592,14 @@ class SafeREPL:
         )
 
         # Lockdown B2 (Landlock FS + seccomp rede) — aplicado POR-FILHO no worker
-        # (ver sandbox_lockdown.py). Default 'warn' no ship inicial: degrada p/ B1
-        # + WARNING se Landlock/seccomp indisponível. Flipar p/ 'required'
-        # (fail-closed) só após validar live que engata. Linux-only (no-op no Mac).
-        _lockdown_mode = os.getenv("RLM_SANDBOX_LOCKDOWN", "warn").strip().lower()
+        # (ver sandbox_lockdown.py). Default 'required' (fail-closed) no Linux:
+        # sem Landlock/seccomp o rlm_execute recusa rodar em vez de degradar em
+        # silêncio. Fora do Linux (dev no Mac) não há Landlock → default 'warn'.
+        # RLM_SANDBOX_LOCKDOWN explícito sempre prevalece.
+        _default_lockdown = "required" if sys.platform.startswith("linux") else "warn"
+        _lockdown_mode = os.getenv(
+            "RLM_SANDBOX_LOCKDOWN", _default_lockdown
+        ).strip().lower()
         if _lockdown_mode not in ("required", "warn", "off"):
             # Typo num toggle de segurança NÃO pode virar fail-open silencioso.
             logging.getLogger("rlm-mcp.repl").warning(
@@ -536,6 +610,12 @@ class SafeREPL:
         self.sandbox_lockdown_mode = _lockdown_mode
         self.sandbox_lockdown_fs = (
             os.getenv("RLM_SANDBOX_FS_LOCKDOWN", "true").strip().lower()
+            not in ("0", "false", "no", "off")
+        )
+        # RLIMIT_NPROC=0 no filho antes do exec: sem fork/threads (ver
+        # sandbox_worker._block_process_creation). Break-glass: =false.
+        self.sandbox_block_fork = (
+            os.getenv("RLM_SANDBOX_BLOCK_FORK", "true").strip().lower()
             not in ("0", "false", "no", "off")
         )
         self.sandbox_lockdown_net = (
