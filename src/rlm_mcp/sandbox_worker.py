@@ -289,6 +289,27 @@ def _apply_limits(mem_mb: int, cpu_s: int) -> None:
             pass
 
 
+def _block_process_creation() -> bool:
+    """Impede o filho de criar processos/threads (RLIMIT_NPROC = 0).
+
+    Fecha o resíduo pós-escape: um neto com ``os.setsid()`` sai do grupo e
+    sobrevive ao ``killpg`` do deadline, e um loop de ``fork`` esgota os PIDs
+    do host. Aplicado DEPOIS de materializar inputs e montar o namespace (nada
+    legítimo do worker cria processo/thread a partir daí). RLIMIT_NPROC conta
+    por UID e é ignorado para root — em produção o servidor roda como ``rlm``
+    (entrypoint do Dockerfile). Retorna True se o limite foi aplicado.
+    """
+    try:
+        import resource
+    except ImportError:
+        return False
+    try:
+        resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
+        return True
+    except (ValueError, OSError, AttributeError):
+        return False
+
+
 def _make_llm_stub(conn, tag: str):
     """Fábrica de stubs llm_* que fazem RPC JSON para o pai pelo canal de controle."""
     def _rpc(extra=None):
@@ -424,6 +445,9 @@ def _sandbox_entry(conn, params: dict) -> None:
                                 "reasons": [f"required falhou: {e}"]}
             success = False
             proceed = False
+        if proceed and params.get("block_fork", True):
+            # 5c. Sem fork/threads novos a partir daqui (ver _block_process_creation).
+            _block_process_creation()
         if proceed:
             # 6. validate (defense-in-depth — o pai já validou antes de spawnar).
             try:
@@ -515,6 +539,7 @@ def _build_params(code: str, input_vars: dict, repl):
         "max_var_mb": getattr(repl, "max_var_size_mb", 50),
         # (B2) config do lockdown FS/rede aplicado no filho (ver sandbox_lockdown).
         "lockdown_mode": getattr(repl, "sandbox_lockdown_mode", "warn"),
+        "block_fork": getattr(repl, "sandbox_block_fork", True),
         "lockdown_fs": getattr(repl, "sandbox_lockdown_fs", True),
         "lockdown_net": getattr(repl, "sandbox_lockdown_net", True),
     }

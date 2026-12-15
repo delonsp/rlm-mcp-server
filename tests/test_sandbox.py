@@ -157,6 +157,13 @@ EXPLOITS = [
     ("string.Formatter", 'import string\nstring.Formatter().vformat("{0.__class__}", [""], {})'),
     ("help() introspect", 'help(str)'),
     ("dunder direto", 'x="".__class__'),
+    # revisão 2026-12-15: subir pelos frames do gerador até o worker e pegar o
+    # __import__ real em f_builtins — sem nenhum dunder em ast.Attribute.
+    ("gi_frame.f_back escape",
+     'def f():\n    yield g.gi_frame.f_back\n'
+     'g = f()\nfr = next(g)\n'
+     'imp = fr.f_back.f_builtins["__import__"]\nimp("os").getcwd()'),
+    ("traceback tb_frame", 'try:\n    1/0\nexcept Exception as e:\n    t = e.tb_frame'),
 ]
 
 LEGIT = [
@@ -409,3 +416,58 @@ def test_hostile_done_without_blob(repl):
     outcome = _run_evil_service(_evil_done_no_blob, repl, timeout=3)
     assert time.monotonic() - t0 < 12          # não pendurou
     assert "x" not in outcome["result_vars"]   # var fantasma não entrou
+
+
+# ---------------------------------------------------------------------------
+# Revisão 2026-12-15: frames bloqueados, lockdown default, sem fork no filho
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("attr", sorted(__import__("rlm_mcp.repl", fromlist=["x"]).BLOCKED_ATTRIBUTES))
+def test_validate_code_bloqueia_atributos_de_frame(attr):
+    from rlm_mcp.repl import SecurityError, validate_code
+    with pytest.raises(SecurityError):
+        validate_code(f"x = obj.{attr}")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="default só muda no Linux")
+def test_lockdown_default_required_no_linux(monkeypatch):
+    monkeypatch.delenv("RLM_SANDBOX_LOCKDOWN", raising=False)
+    assert SafeREPL().sandbox_lockdown_mode == "required"
+
+
+def test_lockdown_env_explicito_prevalece(monkeypatch):
+    monkeypatch.setenv("RLM_SANDBOX_LOCKDOWN", "warn")
+    assert SafeREPL().sandbox_lockdown_mode == "warn"
+
+
+def _nofork_child(conn):
+    ok = sw._block_process_creation()
+    try:
+        pid = os.fork()
+    except OSError:
+        conn.send(("blocked", ok))
+        return
+    if pid == 0:
+        os._exit(0)
+    os.waitpid(pid, 0)
+    conn.send(("forked", ok))
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="RLIMIT_NPROC não se aplica a root")
+@pytest.mark.skipif(sys.platform == "darwin", reason="semântica de RLIMIT_NPROC difere no macOS")
+def test_filho_nao_consegue_fork_apos_bloqueio():
+    ctx = mp.get_context("fork")
+    parent, child = ctx.Pipe()
+    p = ctx.Process(target=_nofork_child, args=(child,))
+    p.start()
+    assert parent.poll(20)
+    result = parent.recv()
+    p.join(5)
+    assert result == ("blocked", True)
+
+
+def test_block_fork_ligado_por_padrao(repl):
+    params, shms = sw._build_params("x = 1", {}, repl)
+    assert params["block_fork"] is True
+    assert repl.execute("y = 2").success

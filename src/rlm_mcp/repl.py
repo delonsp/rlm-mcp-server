@@ -71,6 +71,17 @@ BLOCKED_BUILTINS = {
 }
 
 
+# Atributos de introspecção de frame/código/traceback (não-dunder). Dão acesso a
+# f_globals/f_builtins de frames fora do namespace do sandbox (escape clássico).
+BLOCKED_ATTRIBUTES = {
+    "gi_frame", "gi_code", "gi_yieldfrom",
+    "cr_frame", "cr_code", "cr_await", "cr_origin",
+    "ag_frame", "ag_code", "ag_await",
+    "f_back", "f_globals", "f_builtins", "f_locals", "f_code",
+    "tb_frame", "tb_next",
+}
+
+
 # ============================================================================
 # Helper Functions para o REPL
 # Funções pré-definidas disponíveis no namespace de execução
@@ -392,6 +403,12 @@ def validate_code(code: str) -> None:
         if isinstance(node, ast.Name) and node.id in BLOCKED_BUILTINS:
             raise SecurityError(f"Nome bloqueado: '{node.id}'")
 
+        # Bloqueia introspecção de frames/tracebacks: `gen.gi_frame.f_back`
+        # sobe até o frame do worker e `f_builtins['__import__']` devolve o
+        # import real — sem nenhum dunder em ast.Attribute.
+        if isinstance(node, ast.Attribute) and node.attr in BLOCKED_ATTRIBUTES:
+            raise SecurityError(f"Acesso a atributo bloqueado: '{node.attr}'")
+
         # Bloqueia acesso a atributos dunder
         if isinstance(node, ast.Attribute):
             if node.attr.startswith('__') and node.attr.endswith('__'):
@@ -522,10 +539,14 @@ class SafeREPL:
         )
 
         # Lockdown B2 (Landlock FS + seccomp rede) — aplicado POR-FILHO no worker
-        # (ver sandbox_lockdown.py). Default 'warn' no ship inicial: degrada p/ B1
-        # + WARNING se Landlock/seccomp indisponível. Flipar p/ 'required'
-        # (fail-closed) só após validar live que engata. Linux-only (no-op no Mac).
-        _lockdown_mode = os.getenv("RLM_SANDBOX_LOCKDOWN", "warn").strip().lower()
+        # (ver sandbox_lockdown.py). Default 'required' (fail-closed) no Linux:
+        # sem Landlock/seccomp o rlm_execute recusa rodar em vez de degradar em
+        # silêncio. Fora do Linux (dev no Mac) não há Landlock → default 'warn'.
+        # RLM_SANDBOX_LOCKDOWN explícito sempre prevalece.
+        _default_lockdown = "required" if sys.platform.startswith("linux") else "warn"
+        _lockdown_mode = os.getenv(
+            "RLM_SANDBOX_LOCKDOWN", _default_lockdown
+        ).strip().lower()
         if _lockdown_mode not in ("required", "warn", "off"):
             # Typo num toggle de segurança NÃO pode virar fail-open silencioso.
             logging.getLogger("rlm-mcp.repl").warning(
@@ -536,6 +557,12 @@ class SafeREPL:
         self.sandbox_lockdown_mode = _lockdown_mode
         self.sandbox_lockdown_fs = (
             os.getenv("RLM_SANDBOX_FS_LOCKDOWN", "true").strip().lower()
+            not in ("0", "false", "no", "off")
+        )
+        # RLIMIT_NPROC=0 no filho antes do exec: sem fork/threads (ver
+        # sandbox_worker._block_process_creation). Break-glass: =false.
+        self.sandbox_block_fork = (
+            os.getenv("RLM_SANDBOX_BLOCK_FORK", "true").strip().lower()
             not in ("0", "false", "no", "off")
         )
         self.sandbox_lockdown_net = (

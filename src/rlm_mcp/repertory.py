@@ -37,6 +37,8 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 
+from .stopwords import STOPWORDS
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -669,6 +671,26 @@ def _expand_query_tokens(query: str) -> list:
 
 _WORD_RE = re.compile(r"[a-z0-9-]+")
 
+# Termos curtos (≤4 letras) casam só como PALAVRA inteira (ou o plural com
+# -s/-es): por substring, "dor" casava DORMIR/SUDOR e "ira" (raiva) casava
+# RESPIRACION/TRANSPIRACION. Palavras funcionais seguem por substring, como
+# antes, para não exigir literalmente "de"/"la" no rótulo.
+_SHORT_WORD_MAX = 4
+_FUNCTION_WORDS = STOPWORDS | frozenset({
+    "de", "del", "la", "las", "el", "los", "al", "en", "y", "o", "con", "por",
+    "sin", "que", "se", "lo", "un", "una", "su", "sus", "le", "les", "para",
+})
+
+
+def _needs_whole_word(alt: str) -> bool:
+    """True se `alt` é curto demais para casar por substring com segurança."""
+    return len(alt) <= _SHORT_WORD_MAX and alt not in _FUNCTION_WORDS
+
+
+def _word_hit(alt: str, words: set) -> bool:
+    """Palavra exata ou plural simples (-s/-es) presente no conjunto."""
+    return alt in words or (alt + "s") in words or (alt + "es") in words
+
 
 def search_rubrics(index: RepertoryIndex, query: str, limit: int = 10,
                    offset: int = 0) -> tuple:
@@ -684,7 +706,15 @@ def search_rubrics(index: RepertoryIndex, query: str, limit: int = 10,
     if not token_sets:
         return [], 0, None
 
-    def _weight(alt, chap_f, rub_f, txt_f, rub_words, txt_words):
+    def _weight(alt, chap_f, rub_f, txt_f, rub_words, txt_words, chap_words):
+        if _needs_whole_word(alt):
+            if _word_hit(alt, txt_words):
+                return 3.0
+            if _word_hit(alt, rub_words):
+                return 1.5
+            if _word_hit(alt, chap_words):
+                return 0.5
+            return 0.0
         if alt in txt_words:
             return 3.0          # palavra exata no rótulo da sub-rubrica
         if alt in txt_f:
@@ -700,7 +730,7 @@ def search_rubrics(index: RepertoryIndex, query: str, limit: int = 10,
     def _run(tsets):
         matches = []
         for i, (chap_f, rub_f, txt_f) in enumerate(index.norm_parts):
-            rub_words = txt_words = None
+            rub_words = txt_words = chap_words = None
             score = 0.0
             ok = True
             for alts in tsets:
@@ -711,7 +741,9 @@ def search_rubrics(index: RepertoryIndex, query: str, limit: int = 10,
                     if rub_words is None:
                         rub_words = set(_WORD_RE.findall(rub_f))
                         txt_words = set(_WORD_RE.findall(txt_f))
-                    w = _weight(alt, chap_f, rub_f, txt_f, rub_words, txt_words)
+                        chap_words = set(_WORD_RE.findall(chap_f))
+                    w = _weight(alt, chap_f, rub_f, txt_f, rub_words, txt_words,
+                                chap_words)
                     if w > best:
                         best = w
                 if best == 0.0:

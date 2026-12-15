@@ -85,6 +85,9 @@ services:
     # Dropar caps exige antes migrar p/ USER rlm fixo no Dockerfile (follow-up).
     security_opt:
       - no-new-privileges:true
+    # Teto de PIDs do container: backstop contra fork bomb (o filho do sandbox
+    # já roda com RLIMIT_NPROC=0; isto cobre qualquer outro caminho).
+    pids_limit: 512
 
     # Limites de recursos
     deploy:

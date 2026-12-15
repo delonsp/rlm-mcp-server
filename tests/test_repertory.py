@@ -539,3 +539,48 @@ def idx_with_fp(idx):
     if not idx.fingerprint:
         idx.fingerprint = "deadbeef00000000"
     return idx
+
+
+# ---------------------------------------------------------------------------
+# Termos curtos casam só como palavra inteira (revisão 2026-12-15)
+# ---------------------------------------------------------------------------
+
+_TEXTO_CURTOS = """## PSIQUISMO
+### IRA:
+violenta: acon., nux-v., cham.
+## RESPIRACION
+### DIFICIL:
+de noche: ars., ant-t., ip.
+## SUEÑO
+### DORMIR:
+dificultad para: coff., nux-v.
+## TRANSPIRACION
+### SUDOR:
+profuso: chin., merc.
+## CABEZA
+### DOLOR:
+dolor, de noche: bell., glon.
+"""
+
+
+def test_busca_termo_curto_nao_casa_dentro_de_outra_palavra():
+    """'dor' não pode casar DORMIR/SUDOR; 'raiva' (→ ira) não pode casar
+    RESPIRACION/TRANSPIRACION."""
+    idx = _parse(_TEXTO_CURTOS)
+    m, total, _ = rep.search_rubrics(idx, "raiva")
+    assert total == 1 and m[0].entry.rubric == "IRA"
+    m, total, _ = rep.search_rubrics(idx, "dor")       # → dolor
+    rubricas = {x.entry.rubric for x in m}
+    assert rubricas == {"DOLOR"}
+    assert total == 1
+
+
+def test_busca_termo_curto_aceita_plural_e_palavras_funcionais():
+    idx = _parse(_TEXTO_CURTOS)
+    # palavra funcional curta continua sem exigir match literal de palavra
+    m, total, _ = rep.search_rubrics(idx, "dor de cabeça")
+    assert total == 1 and m[0].entry.rubric == "DOLOR"
+    # plural simples de termo curto ainda casa
+    idx2 = _parse("## OJOS\n### ARDOR:\nde los ojos: bell., sulph.\n")
+    m, total, _ = rep.search_rubrics(idx2, "ojo")
+    assert total == 1
