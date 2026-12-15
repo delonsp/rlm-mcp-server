@@ -157,8 +157,8 @@ criadas no execute ficam só em memória.
 **Sub-chamada LLM** (requer OPENAI_API_KEY):
   resposta = llm_query("Resuma:", contexto=texto[:5000])
 
-**Imports permitidos**: re, json, math, statistics, collections, itertools, textwrap, unicodedata, datetime, time, calendar, dataclasses, typing, enum, csv, html, xml.etree.ElementTree, hashlib, base64
-**Bloqueados**: os, subprocess, socket, requests, open(), exec(), eval(), functools/operator/string (vetores de escape), gzip/zipfile/tarfile (I/O de arquivo)
+**Imports permitidos**: re, json, math, statistics, collections, itertools, textwrap, unicodedata, datetime, time, calendar, dataclasses, enum, csv, html, xml.etree.ElementTree, hashlib, base64 (chegam como cópia sem os módulos internos)
+**Bloqueados**: os, subprocess, socket, requests, open(), exec(), eval(), functools/operator/string/typing (vetores de escape), gzip/zipfile/tarfile (I/O de arquivo), `match` com `case Classe(...)`
 
 **GC**: Quando memória atinge 80%, variáveis menos usadas são removidas.
   rlm_pin_var(name="importante") protege do GC.
@@ -168,7 +168,7 @@ criadas no execute ficam só em memória.
 
 **Sandbox do REPL:**
   Bloqueados: os, subprocess, socket, requests, http, sys, open(), exec(), eval(), __import__()
-  Permitidos: re, json, math, statistics, collections, itertools, functools, operator, string, textwrap, unicodedata, datetime, time, calendar, dataclasses, typing, enum, csv, html, xml.etree.ElementTree, hashlib, base64, gzip, zipfile, tarfile
+  Permitidos: re, json, math, statistics, collections, itertools, textwrap, unicodedata, datetime, time, calendar, dataclasses, enum, csv, html, xml.etree.ElementTree, hashlib, base64
 
 **Rate Limiting:**
   /message (SSE): 100 req / 60s (por session)

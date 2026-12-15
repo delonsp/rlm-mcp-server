@@ -164,6 +164,18 @@ EXPLOITS = [
      'g = f()\nfr = next(g)\n'
      'imp = fr.f_back.f_builtins["__import__"]\nimp("os").getcwd()'),
     ("traceback tb_frame", 'try:\n    1/0\nexcept Exception as e:\n    t = e.tb_frame'),
+    # O mesmo escape pelo match: `case object(gi_frame=x)` lê o atributo pelo
+    # nome, sem ast.Attribute (passava no validador e obtinha o os real).
+    ("match gi_frame escape",
+     'def f():\n    match g:\n        case object(gi_frame=gf):\n            pass\n'
+     '    match gf:\n        case object(f_back=fb):\n            pass\n    yield fb\n'
+     'g = f()\nfr = next(g)\n'
+     'match fr:\n    case object(f_back=wf):\n        pass\n'
+     'match wf:\n    case object(f_builtins=b):\n        pass\n'
+     'b["__import__"]("os").getcwd()'),
+    ("match dunder", 'match "":\n    case object(__class__=c):\n        pass'),
+    ("match posicional", 'match "":\n    case str(s):\n        pass'),
+    ("str.format por referência", 'f = "{0.__class__}".format\ny = f("")'),
 ]
 
 LEGIT = [
@@ -171,7 +183,42 @@ LEGIT = [
     ("json", 'import json\nprint(json.dumps({"a":1}))'),
     ("comprehension", 'd={i:i*2 for i in range(5)}\nprint(sum(d.values()))'),
     ("ciclo sem RecursionError", 'a=[1,2,3]\na.append(a)\nprint("ok cycle")'),
+    # Módulos chegam como cópia limpa: o uso normal tem que continuar igual.
+    ("submódulos permitidos",
+     'import collections.abc\nfrom collections import Counter\nfrom json import decoder\n'
+     'import json\nprint(Counter("aab")["a"], isinstance({}, collections.abc.Mapping),\n'
+     '      decoder.JSONDecodeError is json.JSONDecodeError)'),
+    ("re/statistics/calendar/datetime",
+     'import re, statistics, calendar, datetime\n'
+     'print(re.sub("a", "b", "AA", flags=re.IGNORECASE), statistics.mean([1, 2, 3]),\n'
+     '      calendar.isleap(2024), datetime.date(2024, 1, 1).year)'),
+    # (o sandbox não tem __build_class__: `class` nunca funcionou nele)
+    ("dataclasses/enum",
+     'import dataclasses, enum\n'
+     'P = dataclasses.make_dataclass("P", [("x", int, dataclasses.field(default=1))])\n'
+     'C = enum.Enum("C", "A B")\nprint(dataclasses.asdict(P()), C.A.value)'),
+    ("match sem padrão de classe",
+     'match [1, {"k": 2}]:\n    case [a, {"k": b}]:\n        print(a + b)'),
 ]
+
+
+# Revisão 2026-12-15: o módulo real expunha os módulos que ele mesmo importou
+# (dataclasses.sys.modules["os"], enum.bltns.eval, dataclasses.inspect...).
+@pytest.mark.parametrize("mod,attr", [
+    ("dataclasses", "sys"), ("calendar", "sys"), ("enum", "sys"), ("statistics", "sys"),
+    ("enum", "bltns"), ("dataclasses", "inspect"), ("re", "functools"), ("csv", "types"),
+    ("json", "codecs"), ("collections", "_sys"),
+])
+def test_modulo_permitido_nao_expoe_modulos_internos(repl, mod, attr):
+    r = repl.execute(f"import {mod}\nx = {mod}.{attr}")
+    assert not r.success
+    assert "AttributeError" in r.stderr
+
+
+def test_from_import_de_modulo_interno_falha(repl):
+    r = repl.execute("from dataclasses import sys")
+    assert not r.success
+    assert "ImportError" in r.stderr
 
 
 @pytest.mark.parametrize("label,code", EXPLOITS, ids=[e[0] for e in EXPLOITS])
@@ -187,10 +234,12 @@ def test_legit_passes(repl, label, code):
     assert r.success, f"{label}: stderr={r.stderr!r}"
 
 
-@pytest.mark.parametrize("mod", ["gzip", "zipfile", "tarfile", "os", "subprocess", "socket", "pathlib"])
+@pytest.mark.parametrize("mod", ["gzip", "zipfile", "tarfile", "os", "subprocess", "socket", "pathlib",
+                                 "typing"])
 def test_blocked_imports(repl, mod):
     """Task #13: gzip/zipfile/tarfile saíram do ALLOWED_IMPORTS (I/O de arquivo
-    burlando open()); os/subprocess/socket/pathlib permanecem bloqueados."""
+    burlando open()); os/subprocess/socket/pathlib permanecem bloqueados.
+    typing saiu em 2026-12-15: get_type_hints() avalia anotação em string com eval."""
     r = repl.execute(f"import {mod}")
     assert not r.success
     assert "SecurityError" in r.stderr
